@@ -1,0 +1,66 @@
+/** globalStyle.css
+    This file contains global styles for the FoodScale application
+    Author: Charlotte Soeurng
+    Last Modified: 2026-05-28
+*/
+
+:root {
+    
+    /* Colors */
+
+    --black:        #222831;
+    --gray:         #393e46;
+    --orange:       #d65a31;
+    --white:        #f4f4f4;
+    --green:        #206E4D;
+    --green-hover:  #258b60;
+
+    --gray-hover:  #53575c;
+    --orange-hover: #ED6335;
+    --white-hover:  #eeeeee;
+
+    /* Typography */
+
+    /* Weights */
+    --bold-black:     900;
+    --bold:           700;
+
+    /* Border */
+    --border:         2px;
+
+    /* Sizes */
+    --logo-size:     1.5rem;
+    --main-size:      1.1rem;
+    --hero-size:      clamp(2rem, 10vw, 6rem);
+    --hero-size-l:   clamp(1.5rem, 6vw, 3.5rem);
+    --hero-size-sm:   clamp(1rem, 5vw, 3rem);
+    --medium-size:    clamp(0.75rem, 3.75vw, 1.75rem);
+    --smaller-size:    clamp(0.6rem, 3.6vw, 1.6rem);
+
+    /* Spacing */
+    --space-sm:   2rem;
+    --space-m:    4rem;
+    --space-l:    6rem;
+
+}
+html {
+    background-color: var(--white);
+}
+html, body {
+    font-family: 'playfair display', serif;
+    font-size: var(--main-size);
+    margin: 0rem;
+    padding: 0rem;
+    color: var(--black);
+    font-weight: var(--bold);
+    text-align: left;
+    text-decoration: none;
+}
+@media (max-width: 1100px) {
+    :root {
+        --space-sm: 1rem;
+        --space-m: 1rem;
+        --space-l: 2rem;
+    }
+}
+
