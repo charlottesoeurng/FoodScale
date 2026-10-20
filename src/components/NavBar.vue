@@ -46,7 +46,6 @@
     .logo {
         font-size: var(--logo-size);
         font-weight: var(--bold-black);
-        text-transform: lowercase;
         text-decoration: none;
         color: var(--green);
     }

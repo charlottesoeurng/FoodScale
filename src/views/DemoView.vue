@@ -106,45 +106,32 @@ function removeIngredient(n) {
 }
 
 /**
- * Run binary-search with an ingredient.
- * Score is distance from the goals.
+ * Greedily fill the calorie budget in protein-density order.
+ * reverse=false → most protein-dense first (maximizes protein)
+ * reverse=true  → least protein-dense first (minimizes protein)
+ * Both variants hit the calorie goal exactly (assuming enough food is available).
  */
-function runPlan(items, leverIdx, calorieGoal, proteinGoal) {
-    const lever = items[leverIdx]
-    const fillers = items.filter((_, i) => i !== leverIdx)
-    const fillerMaxCal = fillers.reduce((sum, i) => sum + i.maxGrams * i.calPer100g / 100, 0)
-    const fillerMaxProtein = fillers.reduce((sum, i) => sum + i.maxGrams * i.proteinPer100g / 100, 0)
-
-    let lo = 0, hi = lever.maxGrams
-    for (let iter = 0; iter < 60; iter++) {
-        const mid = (lo + hi) / 2
-        const leverCal = mid * lever.calPer100g / 100
-        const remainingCal = calorieGoal - leverCal
-        const fillerScale = fillerMaxCal > 0 ? Math.min(1, Math.max(0, remainingCal / fillerMaxCal)) : 0
-        const totalProtein = mid * lever.proteinPer100g / 100 + fillerScale * fillerMaxProtein
-        totalProtein < proteinGoal ? lo = mid : hi = mid
+function greedyFill(items, calorieGoal, reverse) {
+    const n = items.length
+    const grams = new Array(n).fill(0)
+    let budgetLeft = calorieGoal
+    const order = reverse
+        ? Array.from({ length: n }, (_, i) => n - 1 - i)
+        : Array.from({ length: n }, (_, i) => i)
+    for (const i of order) {
+        if (budgetLeft <= 0) break
+        const usedCal = Math.min(items[i].maxGrams * items[i].calPer100g / 100, budgetLeft)
+        grams[i] = items[i].calPer100g > 0 ? usedCal * 100 / items[i].calPer100g : 0
+        budgetLeft -= usedCal
     }
-
-    const leverGrams = (lo + hi) / 2
-    const leverCal = leverGrams * lever.calPer100g / 100
-    const remainingCal = calorieGoal - leverCal
-    const fillerScale = fillerMaxCal > 0 ? Math.min(1, Math.max(0, remainingCal / fillerMaxCal)) : 0
-
-    const results = [
-        { ...lever, grams: leverGrams },
-        ...fillers.map(item => ({ ...item, grams: item.maxGrams * fillerScale }))
-    ].map(item => ({ ...item, cal: item.grams * item.calPer100g / 100, protein: item.grams * item.proteinPer100g / 100 }))
-
-    const totalCal = results.reduce((sum, i) => sum + i.cal, 0)
-    const totalProtein = results.reduce((sum, i) => sum + i.protein, 0)
-    const score = Math.abs(totalCal - calorieGoal) / calorieGoal + Math.abs(totalProtein - proteinGoal) / proteinGoal
-
-    return { results, totalCal, totalProtein, score }
+    return grams
 }
 
 /**
  * Calculate meal plan based on user input.
- * Tries every ingredient as the lever and picks the plan closest to both goals.
+ * Computes a max-protein plan and a min-protein plan (both at exactly calorie goal),
+ * then binary searches a blend ratio t ∈ [0,1] so the blended plan hits the protein goal.
+ * Blending two calorie-exact plans always stays calorie-exact, so both goals are met.
  */
 function calculate() {
     const numMeals = parseInt(meals.value)
@@ -163,16 +150,41 @@ function calculate() {
         maxGrams: parseFloat(i.amount) * unitToGrams[i.unit],
         calPer100g: i.calPer100g,
         proteinPer100g: i.proteinPer100g
-    }))
+    })).sort((a, b) => (b.proteinPer100g / (b.calPer100g || 0.001)) - (a.proteinPer100g / (a.calPer100g || 0.001)))
 
-    let best = null
-    for (let i = 0; i < items.length; i++) {
-        const plan = runPlan(items, i, calorieGoal, proteinGoal)
-        if (!best || plan.score < best.score) best = plan
+    const proteinOf = g => items.reduce((sum, item, i) => sum + g[i] * item.proteinPer100g / 100, 0)
+    const blend = (a, b, t) => a.map((_, i) => t * a[i] + (1 - t) * b[i])
+
+    const maxG = greedyFill(items, calorieGoal, false)  // most protein-dense first
+    const minG = greedyFill(items, calorieGoal, true)   // least protein-dense first (e.g. rice)
+    const maxP = proteinOf(maxG)
+    const minP = proteinOf(minG)
+
+    let finalGrams
+    if (proteinGoal >= maxP) {
+        finalGrams = maxG   // goal above max achievable — use max protein plan
+    } else if (proteinGoal <= minP) {
+        finalGrams = minG   // goal below min achievable — use min protein plan
+    } else {
+        // Binary search on blend ratio: t=1 → maxP, t=0 → minP
+        let lo = 0, hi = 1
+        for (let iter = 0; iter < 60; iter++) {
+            const mid = (lo + hi) / 2
+            proteinOf(blend(maxG, minG, mid)) < proteinGoal ? lo = mid : hi = mid
+        }
+        finalGrams = blend(maxG, minG, (lo + hi) / 2)
     }
 
-    const mealItems = best.results.filter(i => i.timing === 'meal')
-    const eodItems = best.results.filter(i => i.timing === 'eod')
+    const results = items.map((item, i) => ({
+        name: item.name,
+        timing: item.timing,
+        grams: finalGrams[i],
+        cal: finalGrams[i] * item.calPer100g / 100,
+        protein: finalGrams[i] * item.proteinPer100g / 100
+    }))
+
+    const mealItems = results.filter(i => i.timing === 'meal')
+    const eodItems = results.filter(i => i.timing === 'eod')
 
     const mealPlan = mealItems.map(i => ({
         name: i.name,
