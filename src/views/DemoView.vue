@@ -2,221 +2,125 @@
 /** DemoView.vue
  *  This file contains the demo for foodscale
  *  Author: Charlotte Soeurng
- *  Last Modified: 2026-07-28
+ *  Last Modified: 2026-11-12
  */
 import { ref } from 'vue'
+import { buildMealPlan } from '@/utils/mealPlan'
 
 const calories = ref('')
 const protein = ref('')
 const meals = ref('')
-const ingredients = ref([
-    { name: '', amount: '', unit: 'g', calPer100g: null, proteinPer100g: null, timing: 'meal', searchResults: [], searching: false }
-])
-const result = ref(null)
 
 /**
- * Unit conversion to grams
+ * Create ingredient row
  */
-const unitToGrams = {
-    g: 1,
-    lb: 453.592,
-    oz: 28.3495,
-    cup: 240,
-    tbsp: 15,
-    scoop: 30
-}
+const newIngredient = () => ({ name: '', amount: '', unit: 'g', calPer100g: null, proteinPer100g: null, timing: 'meal', searchResults: [], searching: false })
 
-const searchTimers = {}
+const ingredients = ref([newIngredient()])
+const result = ref(null)
+const error = ref('')
+
+const searchTimers = new WeakMap() // keyed by ingredient so removing a row doesn't shift timers
 
 /**
  * Get nutrient value for food item by nutrient ID
  * @param food Food item
- * @param id NutrientID for food item
- * @returns Nutrient value or 0 if not found
+ * @param id ID for food item
+ * @returns Value or 0 if not found
  */
-const nutrient = (food, id) => food.foodNutrients?.find(n => n.nutrientId === id)?.value ?? 0
+const nutrient = (food, id) => {
+    const nutrient = food.foodNutrients
+    const match = nutrient?.find(n => n.nutrientId === id)
+    return match?.value ?? 0
+}
 
 /**
  * Search function for food item
- * @param food Food item
- * @param n Index for food item in ingredient list
+ * @param ingredient Ingredient row being searched
  */
-async function searchFood(food, n) {
-    const query = food.name.trim()
-    food.calPer100g = null
-    food.proteinPer100g = null
-    food.searchResults = []
+function searchFood(ingredient) {
+    const query = ingredient.name.trim()
+    ingredient.calPer100g = null
+    ingredient.proteinPer100g = null
+    ingredient.searchResults = []
 
     if (query.length < 2) {
         return
     }
 
-    clearTimeout(searchTimers[n])
-    /**
-     * Delay search by 50ms to avoid excessive API calls while typing
-     */
-    searchTimers[n] = setTimeout(async () => {
-        food.searching = true
+    clearTimeout(searchTimers.get(ingredient))
+    searchTimers.set(ingredient, setTimeout(async () => {
+        ingredient.searching = true
         try {
             const key = import.meta.env.VITE_USDA_API_KEY
             const url = `https://api.nal.usda.gov/fdc/v1/foods/search?query=${encodeURIComponent(query)}&api_key=${key}&pageSize=20&dataType=SR%20Legacy,Foundation`
             const res = await fetch(url)
             const data = await res.json()
-            food.searchResults = (data.foods || []).map(food => {
-                const calories = nutrient(food, 1008) || nutrient(food, 2047) || nutrient(food, 2048) // kcal, fallbacks for incomplete entries
+            ingredient.searchResults = (data.foods || []).map(food => {
+                const calories = nutrient(food, 1008) || nutrient(food, 2047) || nutrient(food, 2048) // fallback: 1008 = energy, 2047 = calories, 2048 = kcal
                 const protein = nutrient(food, 1003) // usda nutrient id for protein
                 return {
-                    name: food.description, // Read description from API
-                    calPer100g: Math.round(calories),
+                    name: food.description, // Read description from API response
+                    calPer100g: Math.round(calories), 
                     proteinPer100g: Math.round(protein * 10) / 10 
                 }
             })
         } catch {
-            food.searchResults = []
+            ingredient.searchResults = []
         }
-        food.searching = false
-    }, 50)
+        ingredient.searching = false
+    }, 50)) // Delay search by 50ms to avoid excessive API calls while typing
 }
 
 /**
  * Select food item from search result
- * @param n Index for food item in ingredient list
+ * @param ingredient Ingredient row to update
  * @param food Selected food item
  */
-function selectFood(n, food) {
-    n.name = food.name
-    n.calPer100g = food.calPer100g
-    n.proteinPer100g = food.proteinPer100g
-    n.searchResults = []
+function selectFood(ingredient, food) {
+    ingredient.name = food.name
+    ingredient.calPer100g = food.calPer100g
+    ingredient.proteinPer100g = food.proteinPer100g
+    ingredient.searchResults = []
 }
 
 /**
  * Add new ingredient row
  */
 function addIngredient() {
-    ingredients.value.push({ name: '', amount: '', unit: 'g', calPer100g: null, proteinPer100g: null, timing: 'meal', searchResults: [], searching: false })
+    ingredients.value.push(newIngredient())
 }
 
 /**
  * Remove ingredient row
  * @param index Index of ingredient to remove
  */
-function removeIngredient(n) {
-    ingredients.value.splice(n, 1)
+function removeIngredient(index) {
+    ingredients.value.splice(index, 1)
 }
 
 /**
- * Greedily fill the calorie budget in protein-density order.
- * reverse=false → most protein-dense first (maximizes protein)
- * reverse=true  → least protein-dense first (minimizes protein)
- * Both variants hit the calorie goal exactly (assuming enough food is available).
- */
-function greedyFill(items, calorieGoal, reverse) {
-    const n = items.length
-    const grams = new Array(n).fill(0)
-    let budgetLeft = calorieGoal
-    const order = reverse
-        ? Array.from({ length: n }, (_, i) => n - 1 - i)
-        : Array.from({ length: n }, (_, i) => i)
-    for (const i of order) {
-        if (budgetLeft <= 0) break
-        const usedCal = Math.min(items[i].maxGrams * items[i].calPer100g / 100, budgetLeft)
-        grams[i] = items[i].calPer100g > 0 ? usedCal * 100 / items[i].calPer100g : 0
-        budgetLeft -= usedCal
-    }
-    return grams
-}
-
-/**
- * Calculate meal plan based on user input.
- * Computes a max-protein plan and a min-protein plan (both at exactly calorie goal),
- * then binary searches a blend ratio t ∈ [0,1] so the blended plan hits the protein goal.
- * Blending two calorie-exact plans always stays calorie-exact, so both goals are met.
+ * Calculate meal plan based on user input. Algorithm in mealPlan.js
  */
 function calculate() {
     const numMeals = parseInt(meals.value)
     const calorieGoal = parseFloat(calories.value)
     const proteinGoal = parseFloat(protein.value)
-    if (!numMeals || !calorieGoal || !proteinGoal) return
+    error.value = ''
+    if (!numMeals || !calorieGoal || !proteinGoal) {
+        error.value = 'Enter your calories, protein, and remaining meals'
+        return
+    }
 
     const valid = ingredients.value.filter(
         i => i.name && i.amount && i.calPer100g != null && i.proteinPer100g != null
     )
-    if (valid.length === 0) return
-
-    const items = valid.map(i => ({
-        name: i.name,
-        timing: i.timing,
-        maxGrams: parseFloat(i.amount) * unitToGrams[i.unit],
-        calPer100g: i.calPer100g,
-        proteinPer100g: i.proteinPer100g
-    })).sort((a, b) => (b.proteinPer100g / (b.calPer100g || 0.001)) - (a.proteinPer100g / (a.calPer100g || 0.001)))
-
-    const proteinOf = g => items.reduce((sum, item, i) => sum + g[i] * item.proteinPer100g / 100, 0)
-    const blend = (a, b, t) => a.map((_, i) => t * a[i] + (1 - t) * b[i])
-
-    const maxG = greedyFill(items, calorieGoal, false)  // most protein-dense first
-    const minG = greedyFill(items, calorieGoal, true)   // least protein-dense first (e.g. rice)
-    const maxP = proteinOf(maxG)
-    const minP = proteinOf(minG)
-
-    let finalGrams
-    if (proteinGoal >= maxP) {
-        finalGrams = maxG   // goal above max achievable — use max protein plan
-    } else if (proteinGoal <= minP) {
-        finalGrams = minG   // goal below min achievable — use min protein plan
-    } else {
-        // Binary search on blend ratio: t=1 → maxP, t=0 → minP
-        let lo = 0, hi = 1
-        for (let iter = 0; iter < 60; iter++) {
-            const mid = (lo + hi) / 2
-            proteinOf(blend(maxG, minG, mid)) < proteinGoal ? lo = mid : hi = mid
-        }
-        finalGrams = blend(maxG, minG, (lo + hi) / 2)
+    if (valid.length === 0) {
+        error.value = 'Enter ingredients'
+        return
     }
 
-    const results = items.map((item, i) => ({
-        name: item.name,
-        timing: item.timing,
-        grams: finalGrams[i],
-        cal: finalGrams[i] * item.calPer100g / 100,
-        protein: finalGrams[i] * item.proteinPer100g / 100
-    }))
-
-    const mealItems = results.filter(i => i.timing === 'meal')
-    const eodItems = results.filter(i => i.timing === 'eod')
-
-    const mealPlan = mealItems.map(i => ({
-        name: i.name,
-        gramsPerMeal: Math.round(i.grams / numMeals),
-        calPerMeal: Math.round(i.cal / numMeals),
-        proteinPerMeal: Math.round(i.protein / numMeals * 10) / 10
-    }))
-
-    const eodPlan = eodItems.map(i => ({
-        name: i.name,
-        grams: Math.round(i.grams),
-        cal: Math.round(i.cal),
-        protein: Math.round(i.protein * 10) / 10
-    }))
-
-    const mealCalPerMeal = mealPlan.reduce((sum, i) => sum + i.calPerMeal, 0)
-    const mealProteinPerMeal = mealPlan.reduce((sum, i) => sum + i.proteinPerMeal, 0)
-    const eodCalTotal = eodPlan.reduce((sum, i) => sum + i.cal, 0)
-    const eodProteinTotal = eodPlan.reduce((sum, i) => sum + i.protein, 0)
-    const totalCalDisplay = mealCalPerMeal * numMeals + eodCalTotal
-    const totalProteinDisplay = mealProteinPerMeal * numMeals + eodProteinTotal
-
-    result.value = {
-        mealPlan,
-        eodPlan,
-        mealCalPerMeal: Math.round(mealCalPerMeal),
-        mealProteinPerMeal: Math.round(mealProteinPerMeal * 10) / 10,
-        totalCal: Math.round(totalCalDisplay),
-        totalProtein: Math.round(totalProteinDisplay * 10) / 10,
-        calDiff: Math.round(totalCalDisplay - calorieGoal),
-        proteinDiff: Math.round((totalProteinDisplay - proteinGoal) * 10) / 10
-    }
+    result.value = buildMealPlan(valid, calorieGoal, proteinGoal, numMeals)
 }
 </script>
 
@@ -244,14 +148,11 @@ function calculate() {
 
                 <div class="input-section">
                     <span>Ingredients</span>
-                    <div class="ingredient-header">
-                        <span>Food</span>
-                    </div>
                     <div class="ingredient-row" v-for="(ingredient, index) in ingredients" :key="index">
                         <div class="search-wrapper">
                             <input
                                 v-model="ingredient.name"
-                                @input="searchFood(ingredient, index)"
+                                @input="searchFood(ingredient)"
                                 type="text"
                                 placeholder="Search food..."
                                 :class="{ resolved: ingredient.calPer100g != null }"
@@ -297,7 +198,8 @@ function calculate() {
 
             <section class="output">
                 <span>Your Plan</span>
-                <div v-if="result">
+                <p v-if="error" class="output-error">{{ error }}</p>
+                <div v-else-if="result">
                     <div v-if="result.mealPlan.length">
                         <p class="output-label">Per meal ×{{ meals }}</p>
                         <div v-for="item in result.mealPlan" :key="item.name" class="output-row">
@@ -349,7 +251,7 @@ function calculate() {
         border-left: var(--border) solid var(--gray);
         padding-left: 1rem;
     }
-    .input-section > span {
+    .input-section > span, .output > span {
         font-size: var(--hero-size-sm);
         font-weight: var(--bold-black);
         display: block;
@@ -397,16 +299,6 @@ function calculate() {
     input.resolved {
         border-color: var(--green);
     }
-    .ingredient-header {
-        display: grid;
-        grid-template-columns: 3fr 1fr 1fr auto;
-        gap: 0.5rem;
-        margin-bottom: 0.25rem;
-    }
-    .ingredient-header span {
-        font-size: var(--smaller-size);
-        font-weight: var(--bold-black);
-    }
     .ingredient-row {
         display: grid;
         grid-template-columns: 3fr 1fr 1fr auto auto;
@@ -414,14 +306,18 @@ function calculate() {
         align-items: start;
         margin-bottom: 0.5rem;
     }
-    .timing-btn {
-        background: none;
-        border: var(--border) solid var(--gray);
-        color: var(--gray);
+    .timing-btn, .add-btn, .calculate-btn {
         font-family: 'playfair display', serif;
+        cursor: pointer;
+    }
+    .timing-btn, .add-btn {
+        background: none;
         font-size: var(--smaller-size);
         font-weight: var(--bold);
-        cursor: pointer;
+    }
+    .timing-btn {
+        border: var(--border) solid var(--gray);
+        color: var(--gray);
         padding: 0.4rem 0.6rem;
         white-space: nowrap;
         align-self: start;
@@ -494,13 +390,8 @@ function calculate() {
     }
     .remove-btn:hover { color: var(--orange); }
     .add-btn {
-        background: none;
         border: none;
         color: var(--green);
-        font-family: 'playfair display', serif;
-        font-size: var(--smaller-size);
-        font-weight: var(--bold);
-        cursor: pointer;
         padding: 0;
         margin-top: 0.25rem;
     }
@@ -509,11 +400,9 @@ function calculate() {
         background: var(--gray);
         color: var(--white);
         border: none;
-        font-family: 'playfair display', serif;
         font-size: var(--medium-size);
         font-weight: var(--bold-black);
         padding: 0.75rem var(--space-sm);
-        cursor: pointer;
         width: 100%;
         text-transform: lowercase;
         margin-top: var(--space-sm);
@@ -523,16 +412,16 @@ function calculate() {
         border-left: var(--border) solid var(--gray);
         padding-left: 1rem;
     }
-    .output > span {
-        font-size: var(--hero-size-sm);
-        font-weight: var(--bold-black);
-        display: block;
-        padding: var(--space-sm) 0 0.5rem 0;
-    }
     .output-placeholder {
         font-size: var(--smaller-size);
         font-style: italic;
         color: var(--gray);
+        margin: 0;
+    }
+    .output-error {
+        font-size: var(--smaller-size);
+        font-weight: var(--bold);
+        color: var(--orange);
         margin: 0;
     }
     .output-label {
@@ -571,7 +460,5 @@ function calculate() {
     @media (max-width: 1100px) {
         .demo-content { grid-template-columns: 1fr; }
         .fields { flex-direction: column; }
-        .ingredient-header { grid-template-columns: 3fr 1fr 1fr auto; }
-        .ingredient-row { grid-template-columns: 3fr 1fr 1fr auto auto; }
     }
 </style>
